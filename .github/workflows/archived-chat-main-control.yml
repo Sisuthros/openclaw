@@ -1,0 +1,62 @@
+name: Temporary archived chat confirmation control
+on:
+  push:
+    branches: [proof/android-archived-chat-control-211317]
+permissions:
+  contents: read
+jobs:
+  compare:
+    name: Play archived chat confirmation (${{ matrix.side }})
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - side: main
+            sha: 485353819af52f29785bbbd964618bf8f56f217d
+          - side: pr
+            sha: 91cbcb94fe76bfca791a58877458a0f155cd3ca4
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ matrix.sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/setup-node-env
+        with:
+          cache-mode: restore
+          install-bun: "false"
+          install-deps: "false"
+      - uses: ./.github/actions/setup-android-toolchain
+        id: android
+        with:
+          cache-mode: restore
+          gradle-cache-key: test-play
+          install-native-deps: "true"
+      - name: Exercise the exact method with no cached test result
+        env:
+          REV: ${{ matrix.sha }}
+          JAVA_HOME: ${{ steps.android.outputs.gradle-java-home }}
+        working-directory: apps/android
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$REV"
+          git rev-parse HEAD HEAD:apps/android
+          ./gradlew --no-daemon --no-build-cache :app:testPlayDebugUnitTest --tests 'ai.openclaw.app.ui.SessionsScreenDeletionTest.confirmationExplainsRetentionAndOnlyDeletesAfterConfirmation'
+      - name: Print actual test receipt
+        if: always()
+        working-directory: apps/android
+        run: |
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
+          p = Path('app/build/test-results/testPlayDebugUnitTest/TEST-ai.openclaw.app.ui.SessionsScreenDeletionTest.xml')
+          root = ET.parse(p).getroot()
+          ts = [t for t in root.iter('testcase') if t.get('name') == 'confirmationExplainsRetentionAndOnlyDeletesAfterConfirmation']
+          assert len(ts)==1 and ts[0].find('skipped') is None, 'the selected method did not execute'
+          t=ts[0]; print('ARCHIVED_CHAT_RECEIPT', t.attrib, flush=True)
+          f=t.find('failure'); e=t.find('error')
+          if f is not None or e is not None:
+              print(ET.tostring(f if f is not None else e, encoding='unicode')[:2000]); raise SystemExit(1)
+          print('ARCHIVED_CHAT_PASSED')
+          PY
